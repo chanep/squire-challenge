@@ -5,7 +5,8 @@
   "scripts": {
     "build": "nest build",
     "typecheck": "tsc --noEmit",
-    "dev": "nest start --watch"
+    "dev": "nest start --watch",
+    "test:integration": "npm run build && node --test --import tsx test/booking.integration.test.ts"
   },
   "engines": {
     "node": ">=22.12"

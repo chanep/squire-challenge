@@ -5,6 +5,7 @@ export class AppointmentResponse {
   shopId: string;
   staffId: string;
   serviceId: string;
+  seriesId: string | null;
   customerName: string;
   customerPhone: string;
   start: string;
@@ -17,6 +18,7 @@ export class AppointmentResponse {
       shopId: appointment.shopId,
       staffId: appointment.staffId,
       serviceId: appointment.serviceId,
+      seriesId: appointment.seriesId,
       customerName: appointment.customerName,
       customerPhone: appointment.customerPhone,
       start: appointment.startAt.toISOString(),

@@ -19,7 +19,7 @@ const pick = <T>(items: T[]): T => items[Math.floor(random() * items.length)];
 const FIRST_NAMES = ['Ava', 'Ben', 'Cleo', 'Dani', 'Eli', 'Fran', 'Gus', 'Hana', 'Ivy', 'Jules', 'Kai', 'Lena', 'Milo', 'Nora', 'Omar', 'Pia', 'Quinn', 'Rosa', 'Sol', 'Theo', 'Uma', 'Vic', 'Wren', 'Xan', 'Yara', 'Zoe', 'Ari', 'Bea', 'Cruz', 'Dina'];
 
 async function main() {
-  await prisma.$executeRawUnsafe('TRUNCATE shops, staff, working_hours, time_off, services, appointments CASCADE');
+  await prisma.$executeRawUnsafe('TRUNCATE shops, staff, working_hours, time_off, services, appointment_series, appointments CASCADE');
   const today = toLocalDate(new Date(), TIMEZONE);
 
   // Corner Barbers: small shop.

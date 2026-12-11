@@ -58,6 +58,16 @@
         <label>Service <select id="b-service"></select></label>
         <label>Staff <select id="b-staff"></select></label>
         <label>From <input id="b-date" type="date"></label>
+        <label>Repeat
+          <select id="b-every">
+            <option value="">One-time</option>
+            <option value="1">Every week</option>
+            <option value="2">Every 2 weeks</option>
+            <option value="3">Every 3 weeks</option>
+            <option value="4">Every 4 weeks</option>
+          </select>
+        </label>
+        <label id="b-count-wrap" class="hidden">Occurrences <input id="b-count" type="number" min="2" max="12" value="3"></label>
         <button class="primary" id="b-find">Show times</button>
       </div>
       <div id="b-days"></div>
@@ -75,6 +85,9 @@
       <label>Shop <select id="d-shop"></select></label>
       <label>Date <input id="d-date" type="date"></label>
       <button class="primary" id="d-load">Load</button>
+      <label>Cancel series ID <input id="d-series-id" placeholder="series uuid"></label>
+      <label>From <input id="d-series-from" type="date"></label>
+      <button class="primary" id="d-series-cancel">Cancel series</button>
     </div>
     <div class="grid-wrap"><div id="d-grid" class="grid"></div></div>
     <div id="d-message" class="message"></div>
@@ -94,7 +107,8 @@ async function api(path, options = {}) {
   const body = await response.json().catch(() => null);
   if (!response.ok) {
     const message = Array.isArray(body?.message) ? body.message.join(', ') : body?.message;
-    throw new Error(`${response.status}: ${message ?? response.statusText}`);
+    const conflicts = Array.isArray(body?.conflicts) ? ` Conflicts: ${body.conflicts.join(', ')}` : '';
+    throw new Error(`${response.status}: ${message ?? response.statusText}${conflicts}`);
   }
   return body;
 }
@@ -153,26 +167,38 @@ async function findTimes() {
 function chooseSlot(button) {
   document.querySelectorAll('.slot.selected').forEach((b) => b.classList.remove('selected'));
   button.classList.add('selected');
-  chosen = { start: button.dataset.start };
+  chosen = { start: button.dataset.start, staffIds: button.dataset.staff.split(',').filter(Boolean) };
   $('b-chosen').textContent = formatTime(chosen.start, shopById($('b-shop').value).timezone);
   $('b-form').classList.remove('hidden');
 }
 
 async function book() {
+  const shop = shopById($('b-shop').value);
+  const everyWeeks = Number($('b-every').value);
   const body = {
-    shopId: $('b-shop').value,
+    shopId: shop.id,
     serviceId: $('b-service').value,
     start: chosen.start,
     customerName: $('b-name').value,
     customerPhone: $('b-phone').value,
   };
-  if ($('b-staff').value) body.staffId = $('b-staff').value;
   try {
-    const appointment = await api('/appointments', { method: 'POST', body: JSON.stringify(body) });
-    const shop = shopById(body.shopId);
-    const staff = shop.staff.find((s) => s.id === appointment.staffId);
-    $('b-message').className = 'message';
-    $('b-message').textContent = `Booked with ${staff.name} at ${formatTime(appointment.start, shop.timezone)} (${appointment.status}).`;
+    if (everyWeeks) {
+      body.staffId = $('b-staff').value || chosen.staffIds[0];
+      body.everyWeeks = everyWeeks;
+      body.count = Number($('b-count').value);
+      const series = await api('/appointment-series', { method: 'POST', body: JSON.stringify(body) });
+      const staff = shop.staff.find((s) => s.id === body.staffId);
+      $('d-series-id').value = series.id;
+      $('b-message').className = 'message';
+      $('b-message').textContent = `Booked ${series.occurrences.length} occurrences with ${staff.name} starting ${formatTime(series.occurrences[0].start, shop.timezone)} (series ${series.id}).`;
+    } else {
+      if ($('b-staff').value) body.staffId = $('b-staff').value;
+      const appointment = await api('/appointments', { method: 'POST', body: JSON.stringify(body) });
+      const staff = shop.staff.find((s) => s.id === appointment.staffId);
+      $('b-message').className = 'message';
+      $('b-message').textContent = `Booked with ${staff.name} at ${formatTime(appointment.start, shop.timezone)} (${appointment.status}).`;
+    }
   } catch (error) {
     showError('b-message', error);
   }
@@ -216,8 +242,9 @@ function renderDay(schedule) {
     const timeOff = staff.timeOff.map((t) => `<div class="block timeoff" style="${place(t.start, t.end, tz)}">${t.reason ?? 'Time off'}</div>`).join('');
     const appointments = staff.appointments.map((a) => {
       const kind = ['booked', 'cancelled'].includes(a.status) ? a.status : 'other';
-      return `<div class="block ${kind}" style="${place(a.start, a.end, tz)}" data-id="${a.id}" data-status="${a.status}"
-        title="${a.customerName}, ${a.serviceName}, ${a.status}">${formatTime(a.start, tz)} ${a.serviceName}<br>${a.customerName}</div>`;
+      const seriesBadge = a.seriesId ? ' ↻' : '';
+      return `<div class="block ${kind}" style="${place(a.start, a.end, tz)}" data-id="${a.id}" data-status="${a.status}" data-series-id="${a.seriesId ?? ''}"
+        title="${a.customerName}, ${a.serviceName}, ${a.status}${a.seriesId ? ` (series ${a.seriesId})` : ''}">${formatTime(a.start, tz)} ${a.serviceName}${seriesBadge}<br>${a.customerName}</div>`;
     }).join('');
     return `<div class="col" style="height:${height}px">${closed}${timeOff}${appointments}</div>`;
   }).join('');
@@ -228,9 +255,33 @@ function renderDay(schedule) {
 }
 
 async function cancelAppointment(block) {
-  if (block.dataset.status === 'cancelled' || !confirm(`Cancel this appointment?\n${block.title}`)) return;
+  const seriesId = block.dataset.seriesId;
+  if (seriesId) {
+    $('d-series-id').value = seriesId;
+    $('d-series-from').value = $('d-date').value;
+  }
+  if (block.dataset.status === 'cancelled') return;
+  const promptText = seriesId
+    ? `Cancel ONLY this single occurrence?\n${block.title}\n\n(Click Cancel to keep it — the Series ID and From date above are now filled if you want to cancel the series.)`
+    : `Cancel this appointment?\n${block.title}`;
+  if (!confirm(promptText)) return;
   try {
     await api(`/appointments/${block.dataset.id}/cancel`, { method: 'POST' });
+    await loadDay();
+  } catch (error) {
+    showError('d-message', error);
+  }
+}
+
+async function cancelSeries() {
+  const seriesId = $('d-series-id').value.trim();
+  const from = $('d-series-from').value;
+  if (!seriesId || !from) return;
+  try {
+    const series = await api(`/appointment-series/${seriesId}/cancel`, { method: 'POST', body: JSON.stringify({ from }) });
+    const cancelled = series.occurrences.filter((o) => o.status === 'cancelled').length;
+    $('d-message').className = 'message';
+    $('d-message').textContent = `Series ${series.id}: ${cancelled}/${series.occurrences.length} occurrences cancelled.`;
     await loadDay();
   } catch (error) {
     showError('d-message', error);
@@ -252,13 +303,17 @@ async function init() {
   shops = await api('/shops');
   fillSelect($('b-shop'), shops, (s) => s.name);
   fillSelect($('d-shop'), shops, (s) => s.name);
-  $('d-date').value = todayIn(shops[0].timezone);
+  const today = todayIn(shops[0].timezone);
+  $('d-date').value = today;
+  $('d-series-from').value = today;
   onShopChange();
   $('b-shop').addEventListener('change', onShopChange);
+  $('b-every').addEventListener('change', () => $('b-count-wrap').classList.toggle('hidden', !$('b-every').value));
   $('b-find').addEventListener('click', findTimes);
   $('b-days').addEventListener('click', (e) => e.target.matches('.slot') && chooseSlot(e.target));
   $('b-submit').addEventListener('click', book);
   $('d-load').addEventListener('click', loadDay);
+  $('d-series-cancel').addEventListener('click', cancelSeries);
   $('d-grid').addEventListener('click', (e) => {
     const block = e.target.closest('.block[data-id]');
     if (block) cancelAppointment(block);

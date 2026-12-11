@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { Service, Shop } from '../generated/prisma/client';
-import { addDays, addMinutes, LocalDate, overlaps } from '../common/time';
+import { addDays, addMinutes, Interval, LocalDate, overlaps, wallClockToUtc } from '../common/time';
 import { ShopsService } from '../shops/shops.service';
 import { StaffWithHours } from '../shops/shops.types';
 import { workingInterval } from '../shops/working-hours';
@@ -19,6 +19,22 @@ export class AvailabilityService {
     const shop = await this.shops.getShop(shopId);
     const service = await this.shops.getService(shop.id, query.serviceId);
     const staffList = await this.shops.getStaffWithHours(shop.id, query.staffId);
+    const staffIds = staffList.map((staff) => staff.id);
+
+    const busyByStaff = new Map<string, Interval[]>();
+    if (staffIds.length > 0) {
+      const windowStart = wallClockToUtc(query.date, '00:00', shop.timezone);
+      const windowEnd = wallClockToUtc(addDays(query.date, query.days), '00:00', shop.timezone);
+      const [appointments, timeOff] = await Promise.all([
+        this.appointments.findBookedOverlapping(staffIds, windowStart, windowEnd),
+        this.shops.findTimeOff(staffIds, windowStart, windowEnd),
+      ]);
+      for (const row of [...appointments, ...timeOff]) {
+        const list = busyByStaff.get(row.staffId) ?? [];
+        list.push({ start: row.startAt, end: row.endAt });
+        busyByStaff.set(row.staffId, list);
+      }
+    }
 
     const now = new Date();
     const days: DayAvailability[] = [];
@@ -26,7 +42,8 @@ export class AvailabilityService {
       const date = addDays(query.date, i);
       const staffIdsByStart = new Map<string, string[]>();
       for (const staff of staffList) {
-        for (const start of await this.freeStarts(shop, staff, service, date, now)) {
+        const busy = busyByStaff.get(staff.id) ?? [];
+        for (const start of this.computeFreeStarts(shop, staff, service, date, busy, now)) {
           const key = start.toISOString();
           staffIdsByStart.set(key, [...(staffIdsByStart.get(key) ?? []), staff.id]);
         }
@@ -50,11 +67,55 @@ export class AvailabilityService {
       this.shops.findTimeOff([staff.id], working.start, working.end),
     ]);
     const busy = [...appointments, ...timeOff].map((row) => ({ start: row.startAt, end: row.endAt }));
+    return this.computeFreeStarts(shop, staff, service, date, busy, now);
+  }
 
+  /** Pure check: whether `start` is a valid, conflict-free slot for `staff` on `date`. */
+  isSlotAvailable(
+    shop: Shop,
+    staff: StaffWithHours,
+    service: Service,
+    date: LocalDate,
+    start: Date,
+    busy: Interval[],
+    now: Date,
+  ): boolean {
+    if (start < now) {
+      return false;
+    }
+    const working = workingInterval(staff, date, shop.timezone);
+    if (!working) {
+      return false;
+    }
+    const end = addMinutes(start, service.durationMin);
+    if (start < working.start || end > working.end) {
+      return false;
+    }
+    const offsetMs = start.getTime() - working.start.getTime();
+    if (offsetMs % (shop.slotIntervalMin * 60_000) !== 0) {
+      return false;
+    }
+    const candidate = { start, end };
+    return !busy.some((interval) => overlaps(candidate, interval));
+  }
+
+  private computeFreeStarts(
+    shop: Shop,
+    staff: StaffWithHours,
+    service: Service,
+    date: LocalDate,
+    busy: Interval[],
+    now: Date,
+  ): Date[] {
+    const working = workingInterval(staff, date, shop.timezone);
+    if (!working) {
+      return [];
+    }
+    const dayBusy = busy.filter((interval) => overlaps(working, interval));
     const starts: Date[] = [];
     for (let start = working.start; addMinutes(start, service.durationMin) <= working.end; start = addMinutes(start, shop.slotIntervalMin)) {
       const candidate = { start, end: addMinutes(start, service.durationMin) };
-      if (start >= now && !busy.some((interval) => overlaps(candidate, interval))) {
+      if (start >= now && !dayBusy.some((interval) => overlaps(candidate, interval))) {
         starts.push(start);
       }
     }

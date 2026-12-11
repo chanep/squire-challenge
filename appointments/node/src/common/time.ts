@@ -22,6 +22,14 @@ export function toLocalDate(instant: Date, timezone: string): LocalDate {
   return `${local.getFullYear()}-${month}-${day}`;
 }
 
+/** Extracts wall-clock "HH:MM" in the given time zone. */
+export function toLocalTime(instant: Date, timezone: string): string {
+  const local = new TZDate(instant.getTime(), timezone);
+  const hours = String(local.getHours()).padStart(2, '0');
+  const minutes = String(local.getMinutes()).padStart(2, '0');
+  return `${hours}:${minutes}`;
+}
+
 /** 0 = Sunday ... 6 = Saturday */
 export function weekdayOf(date: LocalDate): number {
   return new Date(`${date}T00:00:00Z`).getUTCDay();

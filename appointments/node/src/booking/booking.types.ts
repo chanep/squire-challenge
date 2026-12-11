@@ -3,6 +3,7 @@ import { LocalDate } from '../common/time';
 import { AppointmentResponse } from './dto/appointment.response';
 
 export type AppointmentWithService = Prisma.AppointmentGetPayload<{ include: { service: { select: { name: true } } } }>;
+export type AppointmentSeriesWithOccurrences = Prisma.AppointmentSeriesGetPayload<{ include: { occurrences: true } }>;
 
 export interface Slot {
   start: string;
